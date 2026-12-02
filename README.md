@@ -306,7 +306,10 @@ HTTPタイムアウトは `--timeout SECONDS` で指定でき、既定値は10�
 HTTPS_PROXY=http://proxy.example.com:8080 nkotsu --no-cache subway station 藤が丘
 HTTPS_PROXY=http://user:password@proxy.example.com:8080 nkotsu --no-cache subway station 藤が丘
 HTTPS_PROXY=http://proxy.example.com:8080 NO_PROXY=www.kotsu.city.nagoya.jp nkotsu --no-cache subway station 藤が丘
+HTTPS_PROXY=http://proxy.example.com:8080 NO_PROXY=.kotsu.city.nagoya.jp nkotsu --no-cache route 藤が丘 名古屋
 ```
+
+`NO_PROXY=.kotsu.city.nagoya.jp` は `www.kotsu.city.nagoya.jp` と `map.kotsu.city.nagoya.jp` の両方をプロキシ経由から除外します。認証情報をURLに入れる際は、ユーザー名やパスワードに含まれる `@`、`:`、`#`、`%` をそれぞれ `%40`、`%3A`、`%23`、`%25` に置き換えます。
 
 認証情報は例示用です。実際の認証情報をシェル履歴、ログ、共有する設定ファイルやコミットに残さないでください。環境変数も他のプロセスや診断ツールから参照される場合があります。信頼できるプロキシを使用してください。
 

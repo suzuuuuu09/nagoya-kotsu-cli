@@ -7,7 +7,7 @@ use reqwest::header::{
 };
 use reqwest::{Request, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, error::Error as _, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::time::Instant;
 
@@ -53,7 +53,9 @@ struct Inner {
 #[derive(Debug, thiserror::Error)]
 enum RequestError {
     #[error(transparent)]
-    Transport(#[from] reqwest::Error),
+    Transport(reqwest::Error),
+    #[error("プロキシが接続時の認証を拒否しました (CONNECT 407)")]
+    ProxyAuthenticationRequired,
     #[error("{0}")]
     Redirect(&'static str),
     #[error("HTTPタイムアウト")]
@@ -64,20 +66,47 @@ impl RequestError {
     fn is_retryable(&self) -> bool {
         match self {
             Self::Transport(error) => error.is_connect() || error.is_timeout(),
-            Self::Redirect(_) => false,
+            Self::ProxyAuthenticationRequired | Self::Redirect(_) => false,
             Self::Timeout => true,
         }
     }
 }
 
+impl From<reqwest::Error> for RequestError {
+    fn from(mut error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            let mut cause = error.source();
+            while let Some(current) = cause {
+                // hyper-util does not publicly expose the CONNECT error type.
+                if current.to_string() == "tunnel error: proxy authorization required" {
+                    return Self::ProxyAuthenticationRequired;
+                }
+                cause = current.source();
+            }
+        }
+        if let Some(url) = error.url_mut() {
+            strip_userinfo(url);
+        }
+        Self::Transport(error)
+    }
+}
+
 impl ApiClient {
     pub fn new(cli: &Cli) -> Result<Self, Error> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("nkotsu/", env!("CARGO_PKG_VERSION")))
+        let client = Self::client_builder()
             .build()
             .map_err(|e| Error::Network(e.to_string()))?;
-        Ok(Self {
+        Ok(Self::with_client(cli, client))
+    }
+
+    fn client_builder() -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("nkotsu/", env!("CARGO_PKG_VERSION")))
+    }
+
+    fn with_client(cli: &Cli, client: reqwest::Client) -> Self {
+        Self {
             inner: Arc::new(Inner {
                 client,
                 timeout: Duration::from_secs(cli.timeout),
@@ -89,7 +118,7 @@ impl ApiClient {
                 raw: Mutex::new(BTreeMap::new()),
                 base: std::env::var("NKOTSU_BASE_URL").ok(),
             }),
-        })
+        }
     }
     pub fn site(&self, path: &str) -> String {
         format!(
@@ -181,12 +210,10 @@ impl ApiClient {
             if current.origin() != next.origin() {
                 request.headers_mut().remove(AUTHORIZATION);
             }
-            let _ = next.set_username("");
-            let _ = next.set_password(None);
+            strip_userinfo(&mut next);
             if current.scheme() != "https" || next.scheme() != "http" {
                 let mut value = current.clone();
-                let _ = value.set_username("");
-                let _ = value.set_password(None);
+                strip_userinfo(&mut value);
                 value.set_fragment(None);
                 referer = value.as_str().parse().ok();
             }
@@ -195,6 +222,7 @@ impl ApiClient {
     }
 
     async fn fetch(&self, url: &str, policy: Policy, format: Format) -> Result<Arc<Record>, Error> {
+        let output_url = url_for_output(url);
         let cached = if matches!(policy, Policy::Live) {
             None
         } else {
@@ -210,7 +238,7 @@ impl ApiClient {
                 .raw
                 .lock()
                 .await
-                .insert(url.to_owned(), record.body.clone());
+                .insert(output_url.into_owned(), record.body.clone());
             return Ok(Arc::new(record.clone()));
         }
         let _permit = self
@@ -229,9 +257,11 @@ impl ApiClient {
                     request = request.header(IF_MODIFIED_SINCE, date);
                 }
             }
-            let request = request.build().map_err(|e| Error::Network(e.to_string()))?;
+            let request = request
+                .build()
+                .map_err(|e| Error::Network(RequestError::from(e).to_string()))?;
             if self.inner.verbose {
-                eprintln!("GET {} (試行 {})", request.url(), attempt + 1);
+                eprintln!("GET {output_url} (試行 {})", attempt + 1);
             }
             let response = match self.send_get(request).await {
                 Ok(r) => r,
@@ -259,17 +289,22 @@ impl ApiClient {
                     .ok_or_else(|| Error::InvalidResponse("キャッシュなしの304".into()))?
             } else {
                 if !status.is_success() {
+                    let error = Error::Http {
+                        status: status.as_u16(),
+                        url: url_for_output(response.url().as_str()).into_owned(),
+                    };
                     // A proxy may include authentication details in its 407 response body.
                     if status != StatusCode::PROXY_AUTHENTICATION_REQUIRED
                         && let Ok(bytes) = response.bytes().await
                         && let Ok(body) = String::from_utf8(bytes.to_vec())
                     {
-                        self.inner.raw.lock().await.insert(url.into(), body);
+                        self.inner
+                            .raw
+                            .lock()
+                            .await
+                            .insert(output_url.into_owned(), body);
                     }
-                    return Err(Error::Http {
-                        status: status.as_u16(),
-                        url: url.into(),
-                    });
+                    return Err(error);
                 }
                 let bytes = match response.bytes().await {
                     Ok(b) => b,
@@ -277,11 +312,15 @@ impl ApiClient {
                         tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
                         continue;
                     }
-                    Err(e) => return Err(Error::Network(e.to_string())),
+                    Err(e) => return Err(Error::Network(RequestError::from(e).to_string())),
                 };
                 let body =
                     String::from_utf8(bytes.to_vec()).map_err(|e| Error::Parse(e.to_string()))?;
-                self.inner.raw.lock().await.insert(url.into(), body.clone());
+                self.inner
+                    .raw
+                    .lock()
+                    .await
+                    .insert(output_url.to_string(), body.clone());
                 Record {
                     url: url.into(),
                     body,
@@ -333,11 +372,29 @@ impl ApiClient {
                 .raw
                 .lock()
                 .await
-                .insert(url.into(), record.body.clone());
+                .insert(output_url.into_owned(), record.body.clone());
             return Ok(Arc::new(record));
         }
         Err(Error::Network("再試行回数超過".into()))
     }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn strip_userinfo(url: &mut Url) {
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+}
+
+fn url_for_output(url: &str) -> Cow<'_, str> {
+    if let Ok(mut parsed) = Url::parse(url)
+        && (!parsed.username().is_empty() || parsed.password().is_some())
+    {
+        strip_userinfo(&mut parsed);
+        return Cow::Owned(parsed.into());
+    }
+    Cow::Borrowed(url)
 }
 
 fn redirect_target(response: &Response) -> Option<Url> {
@@ -382,7 +439,8 @@ fn validate(record: &Record, format: Format) -> Result<(), Error> {
     {
         return Err(Error::InvalidResponse(format!(
             "{}: Content-Type {}",
-            record.url, record.content_type
+            url_for_output(&record.url),
+            record.content_type
         )));
     }
     if matches!(format, Format::Json) {

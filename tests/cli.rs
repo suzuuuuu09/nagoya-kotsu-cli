@@ -2515,6 +2515,53 @@ fn rejected_http_proxy_authentication_keeps_credentials_out_of_raw_output() {
 }
 
 #[test]
+fn http_error_diagnostics_hide_origin_url_credentials() {
+    let origin = Server::new(|_| {
+        let mut response = Response::json("{}");
+        response.status = 403;
+        response
+    });
+    let output = proxy_status(&authenticated_proxy_url(&origin))
+        .arg("--raw")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&origin.url));
+    let raw: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        raw[format!("{}/datas/latest_traffic.json", origin.url)],
+        "{}"
+    );
+    assert_proxy_credentials_hidden(&output);
+}
+
+#[test]
+fn unreachable_proxy_keeps_credentials_hidden_and_does_not_fall_back() {
+    let origin = Server::new(|_| Response::json("[]"));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!(
+        "http://nkotsu-user:proxy-secret@{}",
+        listener.local_addr().unwrap()
+    );
+    drop(listener);
+
+    let output = proxy_status(&origin.url)
+        .env("HTTP_PROXY", proxy_url)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["errors"][0]["code"], "network_error");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("試行 3"));
+    assert!(!stderr.contains("CONNECT 407"));
+    assert_proxy_credentials_hidden(&output);
+    assert!(origin.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn redirects_select_proxy_authentication_for_the_new_destination() {
     let origin = Server::new(|_| Response::json("[]"));
     let direct_location = format!("Location: {}/direct\r\n", origin.url);
@@ -2621,6 +2668,10 @@ fn https_proxy_sends_basic_auth_on_connect_and_does_not_fall_back() {
         assert_eq!(output.status.code(), Some(4), "{output:?}");
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["errors"][0]["code"], "network_error");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("CONNECT 407"),
+            "{output:?}"
+        );
         assert_proxy_credentials_hidden(&output);
     }
 
@@ -2629,7 +2680,7 @@ fn https_proxy_sends_basic_auth_on_connect_and_does_not_fall_back() {
         std::io::ErrorKind::WouldBlock
     );
     let requests = proxy.requests.lock().unwrap();
-    assert!(requests.len() >= 2);
+    assert_eq!(requests.len(), 2);
     for request in requests.iter() {
         assert!(request.starts_with(&format!("CONNECT {authority} ")));
         assert_eq!(
