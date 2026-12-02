@@ -2407,6 +2407,250 @@ impl Drop for Server {
     }
 }
 
+const PROXY_AUTH: &str = "Basic bmtvdHN1LXVzZXI6cHJveHktc2VjcmV0";
+
+fn proxy_status(base_url: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nkotsu"));
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ] {
+        command.env_remove(name);
+    }
+    command.env("NKOTSU_BASE_URL", base_url).args([
+        "--no-cache",
+        "--timeout",
+        "2",
+        "--verbose",
+        "status",
+    ]);
+    command
+}
+
+fn authenticated_proxy_url(proxy: &Server) -> String {
+    format!(
+        "http://nkotsu-user:proxy-secret@{}",
+        proxy.url.strip_prefix("http://").unwrap()
+    )
+}
+
+fn request_header<'a>(request: &'a str, header: &str) -> Option<&'a str> {
+    request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case(header).then(|| value.trim())
+    })
+}
+
+#[test]
+fn http_proxy_from_environment_and_no_proxy_bypass() {
+    let origin = Server::new(|_| Response::json("[]"));
+    let proxy = Server::new(|_| Response::json("[]"));
+    let proxy_url = authenticated_proxy_url(&proxy);
+
+    for (proxy_var, bypass_var) in [("HTTP_PROXY", "NO_PROXY"), ("http_proxy", "no_proxy")] {
+        let output = proxy_status(&origin.url)
+            .env(proxy_var, &proxy_url)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let output = proxy_status(&origin.url)
+            .env(proxy_var, &proxy_url)
+            .env(bypass_var, "127.0.0.1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let requests = proxy.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert!(request.starts_with(&format!("GET {}/datas/latest_traffic.json ", origin.url)));
+        assert_eq!(
+            request_header(request, "proxy-authorization"),
+            Some(PROXY_AUTH)
+        );
+    }
+    let requests = origin.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert!(request.starts_with("GET /datas/latest_traffic.json "));
+        assert_eq!(request_header(request, "proxy-authorization"), None);
+    }
+}
+
+#[test]
+fn rejected_http_proxy_authentication_keeps_credentials_out_of_raw_output() {
+    let origin = Server::new(|_| Response::json("[]"));
+    let proxy = Server::new(|_| {
+        let mut response = Response::json(format!("nkotsu-user:proxy-secret {PROXY_AUTH}"));
+        response.status = 407;
+        response
+    });
+    let output = proxy_status(&origin.url)
+        .env("HTTP_PROXY", authenticated_proxy_url(&proxy))
+        .arg("--raw")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("407"));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "{}");
+    assert_proxy_credentials_hidden(&output);
+    assert!(origin.requests.lock().unwrap().is_empty());
+
+    let requests = proxy.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        request_header(&requests[0], "proxy-authorization"),
+        Some(PROXY_AUTH)
+    );
+}
+
+#[test]
+fn redirects_select_proxy_authentication_for_the_new_destination() {
+    let origin = Server::new(|_| Response::json("[]"));
+    let direct_location = format!("Location: {}/direct\r\n", origin.url);
+    let proxy = Server::new(move |request| {
+        let mut response = Response::json("[]");
+        if request_header(request, "proxy-authorization") != Some(PROXY_AUTH) {
+            response.status = 407;
+            return response;
+        }
+        response.status = 302;
+        if request.starts_with("GET http://first.example/") {
+            response.header("Location: http://second.example/redirected\r\n")
+        } else {
+            response.header(&direct_location)
+        }
+    });
+
+    let output = proxy_status("http://first.example")
+        .env("HTTP_PROXY", authenticated_proxy_url(&proxy))
+        .env("NO_PROXY", "127.0.0.1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_proxy_credentials_hidden(&output);
+
+    let requests = proxy.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("GET http://first.example/datas/latest_traffic.json "));
+    assert!(requests[1].starts_with("GET http://second.example/redirected "));
+    let requests = origin.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /direct "));
+    assert_eq!(request_header(&requests[0], "proxy-authorization"), None);
+}
+
+#[test]
+fn redirects_keep_origin_authentication_on_the_same_origin_only() {
+    let destination = Server::new(|_| Response::json("[]"));
+    let destination_location = format!("Location: {}/status\r\n", destination.url);
+    let origin = Server::new(move |request| {
+        let mut response = Response::json("[]");
+        response.status = 302;
+        if request.starts_with("GET /same-origin ") {
+            response.header(&destination_location)
+        } else {
+            response.header("Location: /same-origin\r\n")
+        }
+    });
+    let output = proxy_status(&authenticated_proxy_url(&origin))
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert_proxy_credentials_hidden(&output);
+    let requests = origin.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(request_header(request, "authorization"), Some(PROXY_AUTH));
+    }
+    let requests = destination.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_header(&requests[0], "authorization"), None);
+}
+
+#[test]
+fn relative_redirects_keep_the_ten_hop_limit() {
+    let server = Server::new(|_| {
+        let mut response = Response::json("[]");
+        response.status = 302;
+        response.header("Location: /redirected\r\n")
+    });
+    let output = proxy_status(&server.url).output().unwrap();
+
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("リダイレクト回数超過"));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 11);
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| request.starts_with("GET /redirected "))
+    );
+}
+
+#[test]
+fn https_proxy_sends_basic_auth_on_connect_and_does_not_fall_back() {
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    origin.set_nonblocking(true).unwrap();
+    let authority = origin.local_addr().unwrap();
+    let base_url = format!("https://{authority}");
+    let proxy = Server::new(|_| {
+        let mut response = Response::json(format!("nkotsu-user:proxy-secret {PROXY_AUTH}"));
+        response.status = 407;
+        response.header("Proxy-Authenticate: Basic realm=\"nkotsu\"\r\n")
+    });
+    let proxy_url = authenticated_proxy_url(&proxy);
+
+    for proxy_var in ["HTTPS_PROXY", "https_proxy"] {
+        let output = proxy_status(&base_url)
+            .env(proxy_var, &proxy_url)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["errors"][0]["code"], "network_error");
+        assert_proxy_credentials_hidden(&output);
+    }
+
+    assert_eq!(
+        origin.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let requests = proxy.requests.lock().unwrap();
+    assert!(requests.len() >= 2);
+    for request in requests.iter() {
+        assert!(request.starts_with(&format!("CONNECT {authority} ")));
+        assert_eq!(
+            request_header(request, "proxy-authorization"),
+            Some(PROXY_AUTH)
+        );
+    }
+}
+
+fn assert_proxy_credentials_hidden(output: &std::process::Output) {
+    for stream in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        for secret in ["nkotsu-user", "proxy-secret", PROXY_AUTH] {
+            assert!(
+                !text.contains(secret),
+                "proxy credentials appeared in CLI output"
+            );
+        }
+    }
+}
+
 #[test]
 fn subway_timetable_pairs_destinations_and_uses_service_hours() {
     let server = Server::new(|request| {

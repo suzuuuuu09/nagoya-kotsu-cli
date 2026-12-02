@@ -298,9 +298,9 @@ CLIを利用するエージェント向けに、[nagoya-kotsu skill](skills/nago
 
 HTTPタイムアウトは `--timeout SECONDS` で指定でき、既定値は10秒です。同時HTTP数は最大4で、接続失敗、タイムアウト、HTTP 502・503・504の場合に限り、最大2回再試行します。
 
-### プロキシ設定（対応予定）
+### プロキシ設定
 
-プロキシを経由する環境では、`HTTP_PROXY`（HTTP接続先）、`HTTPS_PROXY`（HTTPS接続先）、`NO_PROXY`（除外対象）を使用する方針です。小文字の `http_proxy`、`https_proxy`、`no_proxy` にも対応します。公式APIの接続先はHTTPSのため、通常は `HTTPS_PROXY` を指定します。
+プロキシを経由する環境では、`HTTP_PROXY`（HTTP接続先）、`HTTPS_PROXY`（HTTPS接続先）、`NO_PROXY`（除外対象）を指定できます。小文字の `http_proxy`、`https_proxy`、`no_proxy` にも対応します。公式APIの接続先はHTTPSのため、通常は `HTTPS_PROXY` を指定します。Basic認証が必要なHTTPプロキシには、URLにユーザー名とパスワードを指定します。プロキシに接続できない場合や認証に失敗した場合はエラーになります。
 
 ```sh
 HTTPS_PROXY=http://proxy.example.com:8080 nkotsu --no-cache subway station 藤が丘
