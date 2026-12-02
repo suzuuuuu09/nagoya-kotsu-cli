@@ -298,6 +298,21 @@ CLIを利用するエージェント向けに、[nagoya-kotsu skill](skills/nago
 
 HTTPタイムアウトは `--timeout SECONDS` で指定でき、既定値は10秒です。同時HTTP数は最大4で、接続失敗、タイムアウト、HTTP 502・503・504の場合に限り、最大2回再試行します。
 
+### プロキシ設定
+
+プロキシを経由する環境では、`HTTP_PROXY`（HTTP接続先）、`HTTPS_PROXY`（HTTPS接続先）、`NO_PROXY`（除外対象）を指定できます。小文字の `http_proxy`、`https_proxy`、`no_proxy` にも対応します。公式APIの接続先はHTTPSのため、通常は `HTTPS_PROXY` を指定します。Basic認証が必要なHTTPプロキシには、URLにユーザー名とパスワードを指定します。プロキシに接続できない場合や認証に失敗した場合はエラーになります。
+
+```sh
+HTTPS_PROXY=http://proxy.example.com:8080 nkotsu --no-cache subway station 藤が丘
+HTTPS_PROXY=http://user:password@proxy.example.com:8080 nkotsu --no-cache subway station 藤が丘
+HTTPS_PROXY=http://proxy.example.com:8080 NO_PROXY=www.kotsu.city.nagoya.jp nkotsu --no-cache subway station 藤が丘
+HTTPS_PROXY=http://proxy.example.com:8080 NO_PROXY=.kotsu.city.nagoya.jp nkotsu --no-cache route 藤が丘 名古屋
+```
+
+`NO_PROXY=.kotsu.city.nagoya.jp` は `www.kotsu.city.nagoya.jp` と `map.kotsu.city.nagoya.jp` の両方をプロキシ経由から除外します。認証情報をURLに入れる際は、ユーザー名やパスワードに含まれる `@`、`:`、`#`、`%` をそれぞれ `%40`、`%3A`、`%23`、`%25` に置き換えます。
+
+認証情報は例示用です。実際の認証情報をシェル履歴、ログ、共有する設定ファイルやコミットに残さないでください。環境変数も他のプロセスや診断ツールから参照される場合があります。信頼できるプロキシを使用してください。
+
 ## 開発環境と検証
 
 Nixとdirenvがある場合は、初回に `direnv allow` を実行するとRustの開発ツールが読み込まれます。direnvを使わない場合は `nix develop` で同じ環境に入れます。依存するNixpkgsの版は `flake.lock` で固定しています。
