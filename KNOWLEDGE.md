@@ -31,3 +31,10 @@ Sources: [bus station frontend](https://www.kotsu.city.nagoya.jp/rp/Jassets/js/b
 The route XML can report `KEIRONAME=バス` and an empty `LINETYPE` for actual subway segments. Determine subway membership from the confirmed subway `ROSENNAME` values, and bus membership from explicitly bus-marked endpoint names; do not use `KEIRONAME` alone to enforce CLI transport filters. `Nstatus/Status` is the boolean text `true` on a successful response.
 
 Source: official `GetLatitudeLongitudePlusMultiIOSearchRouteDiagram` response for 藤が丘 to 名古屋, using subway endpoints and `use_agency=名古屋市地下鉄`.
+
+**Subway timetable parity checks**
+`scripts/verify_subway_timetable.py` compares `subway timetable` and `subway next` with the official timetable data for every station, line, and direction. `fetch` saves the official responses one at a time and never fetches a saved file again; `compare` replays them from a local server with the clock fixed by libfaketime (`nix build nixpkgs#libfaketime`). It builds the expected departures from the official frontend's rules instead of the CLI code, so update its date table when the New Year schedule changes.
+
+The official `終夜` table is the only one split at noon instead of 04:00: its 0–5 o'clock rows belong to January 1. Its 22 and 23 o'clock rows repeat the regular departures, sometimes with a different terminal, so the two tables must not be merged. Express trains have `*` before the symbol in `DESTINATION`, but the legend in `NOTES` lists the symbol without it. Lines without `…` in `NOTES` can be guidance rather than legend entries.
+
+Sources: [subway frontend](https://www.kotsu.city.nagoya.jp/rp/Jassets/js/subway/subway.js), [New Year service notice](https://www.kotsu.city.nagoya.jp/rp/BUSSUBTIC/TRP0002665.htm).
