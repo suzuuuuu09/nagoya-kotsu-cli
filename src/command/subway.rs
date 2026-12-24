@@ -6,10 +6,17 @@ use crate::{
     model::{Data, ResultData, Timetable},
 };
 pub async fn run(client: &ApiClient, command: &Subway) -> Result<ResultData, Error> {
+    run_at(client, command, crate::time::now()).await
+}
+
+async fn run_at(
+    client: &ApiClient,
+    command: &Subway,
+    now: chrono::DateTime<chrono_tz::Tz>,
+) -> Result<ResultData, Error> {
     if let Subway::Station { station } = command {
         return super::places::station(client, station).await;
     }
-    let now = crate::time::now();
     let (input, filter, after, limit, next) = match command {
         Subway::Station { .. } => unreachable!(),
         Subway::Timetable {
@@ -94,3 +101,6 @@ pub async fn run(client: &ApiClient, command: &Subway) -> Result<ResultData, Err
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests;
