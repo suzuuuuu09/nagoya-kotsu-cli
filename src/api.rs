@@ -106,6 +106,9 @@ pub fn departures(
             );
         }
     }
+    // 公式サイトは終夜の時刻表だけを正午で区切り、0〜11時台を翌日の便として表示する。
+    let first_hour = if day == "終夜" { 12 } else { 4 };
+
     let mut result = Vec::new();
     for (hour, minutes) in times {
         let hour: u32 = hour
@@ -114,7 +117,7 @@ pub fn departures(
         if hour > 27 {
             return Err(Error::Parse("時刻表の時間が範囲外です".into()));
         }
-        let hour = if hour < 4 { hour + 24 } else { hour };
+        let hour = if hour < first_hour { hour + 24 } else { hour };
         for (index, minute) in minutes.iter().flatten().enumerate() {
             let Some(minute) = minute else { continue };
             let minute = minute.value()?;
@@ -154,10 +157,17 @@ pub fn departures(
                 }
             });
             let minute = hour * 60 + minute;
+
+            // 翌日の04:00以降は翌営業日の便になる。
+            let (service_date, service_minute) = if minute < crate::time::SERVICE_DAY_END {
+                (date, minute)
+            } else {
+                (date + chrono::Days::new(1), minute - 24 * 60)
+            };
             result.push(model::Departure {
-                time: format!("{:02}:{:02}", minute / 60, minute % 60),
+                time: format!("{:02}:{:02}", service_minute / 60, service_minute % 60),
                 departure: crate::time::departure(date, minute),
-                service_date: date.to_string(),
+                service_date: service_date.to_string(),
                 day_type: day.into(),
                 line: line.into(),
                 direction: dia.railway.clone(),

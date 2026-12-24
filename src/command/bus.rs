@@ -20,7 +20,7 @@ pub async fn run(client: &ApiClient, command: &Bus) -> Result<ResultData, Error>
                 Some(crate::cli::BusDayType::Weekday) => "平日".into(),
                 Some(crate::cli::BusDayType::Saturday) => "土曜".into(),
                 Some(crate::cli::BusDayType::Holiday) => "日曜・休日".into(),
-                None => crate::time::day(client, date, false).await?,
+                None => crate::time::bus_day(client, date).await?,
             };
             let mut departures = api::bus::timetable(
                 client,
