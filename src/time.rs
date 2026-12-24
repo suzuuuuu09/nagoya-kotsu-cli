@@ -29,9 +29,13 @@ pub fn departure(date: NaiveDate, minutes: u32) -> String {
 
 pub fn script_value(source: &str, key: &str) -> Result<serde_json::Value, Error> {
     let tail = source
-        .split_once(&format!("{key}:"))
+        .match_indices(key)
+        .find_map(|(start, _)| {
+            source[start + key.len()..]
+                .trim_start()
+                .strip_prefix([':', '='])
+        })
         .ok_or_else(|| Error::Parse(format!("設定項目 {key} がありません")))?
-        .1
         .trim_start();
     let end = if tail.starts_with('[') {
         tail.find(']').map(|i| i + 1)
@@ -52,25 +56,28 @@ pub async fn day(client: &ApiClient, date: NaiveDate, subway: bool) -> Result<St
     let settings = client
         .get(client.site(path), Policy::Master, Format::Script)
         .await?;
+
+    day_type(&settings.body, date, subway)
+}
+
+fn day_type(settings: &str, date: NaiveDate, subway: bool) -> Result<String, Error> {
     if subway {
         for (prefix, kind) in [("allnight", "終夜"), ("new_year", "年末年始")] {
-            let start = script_value(&settings.body, &format!("{prefix}_start"))?;
-            let end = script_value(&settings.body, &format!("{prefix}_end"))?;
+            let start = script_value(settings, &format!("{prefix}_start"))?;
+            let end = script_value(settings, &format!("{prefix}_end"))?;
             let parse = |v: &serde_json::Value| {
                 NaiveDateTime::parse_from_str(v.as_str().unwrap_or(""), "%Y/%m/%d %H:%M:%S")
+                    .map(|instant| instant.date())
                     .map_err(|e| Error::Parse(e.to_string()))
             };
-            let start = parse(&start)?;
-            let end = parse(&end)?;
-            if start < end
-                && date >= (start - Duration::hours(4)).date()
-                && date < (end - Duration::hours(4)).date()
-            {
+
+            // 公式設定は午前3時開始の期間を含むため、4時間引くと前日から適用されてしまう。
+            if (parse(&start)?..parse(&end)?).contains(&date) {
                 return Ok(kind.into());
             }
         }
     }
-    let special = script_value(&settings.body, "special_holiday_dates")?;
+    let special = script_value(settings, "special_holiday_dates")?;
     let formatted = date.format("%Y/%m/%d").to_string();
     if !special.is_array() {
         return Err(Error::Parse("休日設定が配列ではありません".into()));
@@ -110,4 +117,76 @@ pub async fn day(client: &ApiClient, date: NaiveDate, subway: bool) -> Result<St
         "平日"
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROPERTY_SETTINGS: &str = r#"
+        JSSUBWAYSET = {
+            new_year_start: "2026/12/31 03:00:00",
+            new_year_end: "2027/01/04 04:00:00",
+            allnight_start: "9999/12/31 03:00:00",
+            allnight_end: "9999/01/01 06:00:00",
+            special_holiday_dates: [
+                "2026/12/29", "2026/12/30", "2026/12/31",
+                "2027/01/01", "2027/01/02", "2027/01/03"
+            ]
+        };
+    "#;
+
+    const ASSIGNMENT_SETTINGS: &str = r#"
+        JSSUBWAYSET = {};
+        JSSUBWAYSET.new_year_start = "2026/12/31 03:00:00";
+        JSSUBWAYSET.new_year_end = "2027/01/04 04:00:00";
+        JSSUBWAYSET.allnight_start = "9999/12/31 03:00:00";
+        JSSUBWAYSET.allnight_end = "9999/01/01 06:00:00";
+        JSSUBWAYSET.special_holiday_dates = [
+            "2026/12/29", "2026/12/30", "2026/12/31",
+            "2027/01/01", "2027/01/02", "2027/01/03"
+        ];
+    "#;
+
+    fn assert_year_end_day_types(settings: &str) {
+        let expected = [
+            ("2026-12-28", "平日"),
+            ("2026-12-29", "土休日"),
+            ("2026-12-30", "土休日"),
+            ("2026-12-31", "年末年始"),
+            ("2027-01-01", "年末年始"),
+            ("2027-01-02", "年末年始"),
+            ("2027-01-03", "年末年始"),
+            ("2027-01-04", "平日"),
+        ];
+
+        let actual = expected.map(|(date, _)| {
+            let day = day_type(settings, date.parse().unwrap(), true);
+            (date, day.unwrap_or_else(|error| format!("{error:?}")))
+        });
+
+        assert_eq!(actual, expected.map(|(date, day)| (date, day.to_owned())));
+    }
+
+    #[test]
+    fn year_end_day_types_from_property_settings() {
+        assert_year_end_day_types(PROPERTY_SETTINGS);
+    }
+
+    #[test]
+    fn year_end_day_types_from_assignment_settings() {
+        assert_year_end_day_types(ASSIGNMENT_SETTINGS);
+    }
+
+    #[test]
+    fn all_night_applies_only_to_the_service_day_it_starts_on() {
+        let settings = ASSIGNMENT_SETTINGS
+            .replace("9999/12/31 03:00:00", "2026/12/31 03:00:00")
+            .replace("9999/01/01 06:00:00", "2027/01/01 06:00:00");
+
+        let days = ["2026-12-30", "2026-12-31", "2027-01-01"]
+            .map(|date| day_type(&settings, date.parse().unwrap(), true).unwrap());
+
+        assert_eq!(days, ["土休日", "終夜", "年末年始"]);
+    }
 }
