@@ -74,3 +74,19 @@ async fn express_trains_show_the_destination_of_their_symbol() {
     let expected = ["岩倉", "犬山", "扶桑"].map(|d| Some(d.to_owned()));
     assert_eq!(destinations(diagram).await, expected);
 }
+
+#[tokio::test]
+async fn transfer_guidance_does_not_replace_a_destination_in_the_legend() {
+    let diagram = r#"{"名城線・名港線":[{
+        "RAILWAY":"新瑞橋・金山方面[右回り]",
+        "DIAGRAM":{"平日":{"0":["04","16"]}},
+        "DESTINATION":{"平日":{"0":["名",""]}},
+        "NOTES":{"平日":[
+            "名…名古屋大学行  無印…名城線右回り",
+            "名古屋港方面へお越しの方は金山駅でお乗り換え下さい"
+        ]}
+    }]}"#;
+
+    let expected = ["名古屋大学", "名城線右回り"].map(|d| Some(d.to_owned()));
+    assert_eq!(destinations(diagram).await, expected);
+}
