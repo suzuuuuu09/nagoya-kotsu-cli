@@ -128,7 +128,12 @@ pub fn departures(
                 .unwrap_or("")
                 .trim()
                 .to_owned();
-            let destination = notes.get(&symbol).cloned().or_else(|| {
+            // 先頭の「*」は急行の印で、凡例には行先の記号だけが載る。
+            let listed = notes.get(&symbol).or_else(|| {
+                let without_mark = symbol.strip_prefix('*').filter(|s| !s.is_empty())?;
+                notes.get(without_mark)
+            });
+            let destination = listed.cloned().or_else(|| {
                 if symbol.is_empty()
                     && matches!(line, "東山線" | "鶴舞線" | "桜通線" | "上飯田線")
                     && dia.railway.ends_with("方面")

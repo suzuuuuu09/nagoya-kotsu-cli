@@ -120,6 +120,36 @@ impl ApiClient {
             }),
         }
     }
+    /// 通信せずに、公式サイトのパスごとに決めた応答だけを返す。
+    #[cfg(test)]
+    pub fn with_site_responses(cli: &Cli, responses: &[(&str, &str)]) -> Self {
+        let client = Self::new(cli).unwrap();
+        let mut memory = BTreeMap::new();
+        for (path, body) in responses {
+            let url = client.site(path);
+            let record = Record {
+                url: url.clone(),
+                body: (*body).into(),
+                content_type: String::new(),
+                etag: None,
+                last_modified: None,
+                stored_at: 0,
+                expires_at: 0,
+                cache_control: String::new(),
+            };
+            memory.insert(
+                url,
+                Arc::new(OnceCell::new_with(Some(Ok(Arc::new(record))))),
+            );
+        }
+
+        let mut inner = Arc::into_inner(client.inner).unwrap();
+        inner.memory = Mutex::new(memory);
+        inner.requests = Semaphore::new(0);
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
     pub fn site(&self, path: &str) -> String {
         format!(
             "{}{}",
