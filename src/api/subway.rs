@@ -86,6 +86,13 @@ pub async fn timetable(
         {
             continue;
         }
+
+        // 公式サイトも方面ごとに判定し、年末年始のデータがなければ土休日の時刻表を開く。
+        let day = if day == "年末年始" && !dia.times.contains_key(day) {
+            "土休日"
+        } else {
+            day
+        };
         result.extend(departures(dia, line, date, day)?);
     }
     result.sort_by_key(|d| d.minutes);

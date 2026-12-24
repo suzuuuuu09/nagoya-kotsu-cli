@@ -3068,6 +3068,64 @@ fn next_searches_next_service_day_and_keeps_initial_day_override_local() {
 }
 
 #[test]
+fn new_year_uses_the_holiday_timetable_for_lines_without_new_year_data() {
+    let today = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Tokyo);
+    let settings = format!(
+        r#"var s={{new_year_start:"{} 03:00:00",new_year_end:"{} 04:00:00",allnight_start:"9999/12/31 03:00:00",allnight_end:"9999/01/01 06:00:00",special_holiday_dates:[]}};"#,
+        (today - chrono::Duration::days(3)).format("%Y/%m/%d"),
+        (today + chrono::Duration::days(3)).format("%Y/%m/%d")
+    );
+    let server = Server::new(move |request| {
+        if request.contains("station_master") {
+            Response::json(r#"[{"id":"43","name":"栄"}]"#)
+        } else if request.contains("subway_setting") {
+            Response {
+                status: 200,
+                mime: "application/javascript",
+                headers: String::new(),
+                body: settings.clone(),
+            }
+        } else {
+            Response::json(
+                r#"{
+                    "東山線":[{"RAILWAY":"高畑方面","DIAGRAM":{"平日":{"9":[1]},"土休日":{"9":[2]},"年末年始":{"9":[3]}}}],
+                    "名城線・名港線":[{"RAILWAY":"大曽根方面","DIAGRAM":{"平日":{"9":[11]},"土休日":{"9":[12]}}}]
+                }"#,
+            )
+        }
+    });
+
+    for args in [
+        &["subway", "timetable", "栄"][..],
+        &["subway", "timetable", "栄", "--day", "new-year"],
+        &["subway", "next", "栄", "--at", "09:00", "--limit", "2"],
+    ] {
+        let out = server.run(&[&["--no-cache", "--json"], args].concat());
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let departures: Vec<_> = v["data"]["departures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| ["line", "time", "day_type"].map(|key| d[key].as_str().unwrap().to_owned()))
+            .collect();
+
+        assert_eq!(
+            departures,
+            [
+                ["東山線", "09:03", "年末年始"],
+                ["名城線・名港線", "09:12", "土休日"],
+            ],
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn next_reports_partial_failure_without_discarding_initial_departure() {
     let server = Server::new(|request| {
         if request.contains("station_master") {
