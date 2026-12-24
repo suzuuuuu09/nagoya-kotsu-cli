@@ -1,11 +1,12 @@
 use crate::{
     api,
-    cli::{Subway, SubwayDayType},
+    cli::{Subway, SubwayDayType, SubwayFilter},
     client::ApiClient,
     error::Error,
-    model::{Data, Departure, ResultData, Timetable},
+    model::{Data, Departure, Place, ResultData, Timetable},
     time::{SERVICE_DAY_END, SubwayDay},
 };
+use chrono::Datelike;
 pub async fn run(client: &ApiClient, command: &Subway) -> Result<ResultData, Error> {
     run_at(client, command, crate::time::now()).await
 }
@@ -74,7 +75,7 @@ async fn run_at(
         station: station.clone(),
         scheduled: true,
         service_date: date.to_string(),
-        day_type: day.day_type,
+        day_type: day.day_type.clone(),
         departures,
     }));
     if next && remaining_today < limit.unwrap_or(5) as usize {
@@ -105,12 +106,43 @@ async fn run_at(
             Err(e) => result.fail(tomorrow.to_string(), e),
         }
     }
+    if filter.day.is_none() && has_unscheduled_all_night(client, &station, &day, filter).await {
+        result.hints.push(
+            "12月31日の夜は、終夜の時刻表が別にあります。--day all-night で確認できます".into(),
+        );
+    }
     if let Some(limit) = limit
         && let Data::Timetable(t) = &mut result.data
     {
         t.departures.truncate(limit as usize);
     }
     Ok(result)
+}
+
+/// 大晦日の営業日に、公式設定で有効になっていない終夜の時刻表があるか。
+async fn has_unscheduled_all_night(
+    client: &ApiClient,
+    station: &Place,
+    day: &SubwayDay,
+    filter: &SubwayFilter,
+) -> bool {
+    if day.all_night || (day.date.month(), day.date.day()) != (12, 31) {
+        return false;
+    }
+
+    let all_night = SubwayDay {
+        day_type: "終夜".into(),
+        ..day.clone()
+    };
+    api::subway::timetable(
+        client,
+        station,
+        &all_night,
+        filter.line.as_deref(),
+        filter.direction.as_deref(),
+    )
+    .await
+    .is_ok_and(|departures| !departures.is_empty())
 }
 
 #[cfg(test)]

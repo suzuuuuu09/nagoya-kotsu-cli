@@ -72,6 +72,11 @@ async fn main() -> std::process::ExitCode {
                     eprintln!("{}", failure.detail);
                 }
             }
+            if !cli.quiet {
+                for hint in &result.hints {
+                    eprintln!("hint: {hint}");
+                }
+            }
             exit
         }
         Err(e) => {
@@ -117,6 +122,7 @@ fn failure(error: &error::Error, json: bool, verbose: bool) {
             complete: false,
             data: model::Data::Empty,
             errors: vec![error::Failure::new("command", error.clone())],
+            hints: Vec::new(),
         };
         match serde_json::to_string_pretty(&result) {
             Ok(text) => println!("{text}"),

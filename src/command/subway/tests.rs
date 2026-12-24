@@ -275,3 +275,40 @@ async fn all_night_timetable_dates_morning_trains_on_the_next_day() {
         ]
     );
 }
+
+#[tokio::test]
+async fn unscheduled_all_night_timetable_is_announced_only_on_new_years_eve() {
+    let all_night = all_night_settings();
+    for (settings, now, args, announced) in [
+        (SETTINGS, "2026-12-31 04:00", &["timetable", "駅"][..], true),
+        (SETTINGS, "2027-01-01 03:59", &["next", "駅"], true),
+        (SETTINGS, "2026-12-31 03:59", &["next", "駅"], false),
+        (SETTINGS, "2027-01-01 04:00", &["next", "駅"], false),
+        (
+            SETTINGS,
+            "2026-12-31 12:00",
+            &["next", "駅", "--line", "上飯田線"],
+            false,
+        ),
+        (
+            SETTINGS,
+            "2026-12-31 12:00",
+            &["next", "駅", "--day", "holiday"],
+            false,
+        ),
+        (&all_night, "2026-12-31 12:00", &["next", "駅"], false),
+    ] {
+        let result = run(settings, ALL_NIGHT_DIAGRAM, now, args).await;
+
+        let hints = result.hints.join("\n");
+        assert_eq!(
+            hints.contains("--day all-night"),
+            announced,
+            "{now} {args:?}: {hints}"
+        );
+        assert!(
+            departures(&result).iter().all(|d| d.day_type != "終夜") || !announced,
+            "{now} {args:?}"
+        );
+    }
+}
