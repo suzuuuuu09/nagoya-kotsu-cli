@@ -104,6 +104,7 @@ pub async fn search(
     params: Vec<(String, String)>,
     bus: bool,
     subway: bool,
+    stops: bool,
 ) -> Result<Vec<Route>, Error> {
     let settings = client
         .get(
@@ -128,7 +129,7 @@ pub async fn search(
             .ok_or_else(|| Error::Parse("GUID設定が文字列ではありません".into()))?,
     );
     let body = client.get(url.into(), Policy::Live, Format::Xml).await?;
-    parse(&body.body, bus, subway)
+    parse(&body.body, bus, subway, stops)
 }
 
 type Fields = BTreeMap<String, String>;
@@ -155,7 +156,33 @@ fn datetime(value: &str) -> Result<String, Error> {
         .map(|d| d.to_rfc3339())
         .ok_or_else(|| Error::Parse("不正な経路日時".into()))
 }
-fn parse(body: &str, bus: bool, subway: bool) -> Result<Vec<Route>, Error> {
+
+/// 乗車地から降車地までの駅・停留所名。値がない、または区間と一致しない場合はNoneを返す。
+fn station_sequence(ride: &Fields, sequences: &[Fields]) -> Option<Vec<String>> {
+    let sequence = sequences.iter().find(|s| {
+        ["ROUTENO", "LINENO"]
+            .iter()
+            .all(|key| field(s, key) == field(ride, key))
+    })?;
+
+    // 直通運転では値が降車地より先まで続く。同じ停留所を2度通る系統があるため、名前では区切れない。
+    let position = |key| field(ride, key).parse::<u32>().ok();
+    let distance = position("TOSEQUENCE")?.checked_sub(position("FROMSEQUENCE")?)?;
+    let count = distance as usize + 1;
+    let names: Vec<_> = field(sequence, "STATION_SEQUENCE")
+        .split(',')
+        .take(count)
+        .map(|name| name.trim().to_owned())
+        .collect();
+
+    let matches_ride = names.len() == count
+        && names.first()? == field(ride, "FROMEKINAME")
+        && names.last()? == field(ride, "TOEKINAME")
+        && names.iter().all(|name| !name.is_empty());
+    matches_ride.then_some(names)
+}
+
+fn parse(body: &str, bus: bool, subway: bool, stops: bool) -> Result<Vec<Route>, Error> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(body.trim_start_matches('\u{feff}'));
     reader.config_mut().trim_text(true);
@@ -163,6 +190,7 @@ fn parse(body: &str, bus: bool, subway: bool) -> Result<Vec<Route>, Error> {
     let mut record: Option<(String, Fields)> = None;
     let mut summaries = Vec::new();
     let mut segments = Vec::new();
+    let mut sequences = Vec::new();
     let mut status = String::new();
     let mut upstream_error = String::new();
     loop {
@@ -172,7 +200,7 @@ fn parse(body: &str, bus: bool, subway: bool) -> Result<Vec<Route>, Error> {
         match event {
             Event::Start(e) => {
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
-                if matches!(name.as_str(), "HYOUKA" | "ROUTE") && record.is_none() {
+                if matches!(name.as_str(), "HYOUKA" | "ROUTE" | "ROUTE_EX") && record.is_none() {
                     record = Some((name.clone(), BTreeMap::new()));
                 }
                 stack.push(name);
@@ -223,10 +251,10 @@ fn parse(body: &str, bus: bool, subway: bool) -> Result<Vec<Route>, Error> {
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
                 if record.as_ref().is_some_and(|(kind, _)| *kind == name) {
                     let (kind, fields) = record.take().unwrap();
-                    if kind == "HYOUKA" {
-                        summaries.push(fields);
-                    } else {
-                        segments.push(fields);
+                    match kind.as_str() {
+                        "HYOUKA" => summaries.push(fields),
+                        "ROUTE" => segments.push(fields),
+                        _ => sequences.push(fields),
                     }
                 }
                 stack.pop();
@@ -288,6 +316,7 @@ fn parse(body: &str, bus: bool, subway: bool) -> Result<Vec<Route>, Error> {
                 from_platform: field(fields, "FROMPLATFORM").into(),
                 to_platform: field(fields, "TOPLATFORM").into(),
                 fare_yen: number(fields, "RYOUKIN")?,
+                stops: (stops && kind != "walk").then(|| station_sequence(fields, &sequences)),
                 kind: kind.into(),
             });
         }

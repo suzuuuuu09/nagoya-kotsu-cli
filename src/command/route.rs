@@ -118,10 +118,26 @@ pub async fn run(client: &ApiClient, options: &Route) -> Result<ResultData, Erro
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
-    let routes = api::route::search(client, params, options.bus, options.subway).await?;
-    Ok(ResultData::new(Data::Route(RouteResult {
-        from,
-        to,
-        routes,
-    })))
+    let routes =
+        api::route::search(client, params, options.bus, options.subway, options.stops).await?;
+
+    let mut missing_stops = Vec::new();
+    for (route_index, route) in routes.iter().enumerate() {
+        for (segment_index, segment) in route.segments.iter().enumerate() {
+            if segment.stops == Some(None) {
+                missing_stops.push(format!(
+                    "route.routes.{route_index}.segments.{segment_index}.stops"
+                ));
+            }
+        }
+    }
+
+    let mut result = ResultData::new(Data::Route(RouteResult { from, to, routes }));
+    for scope in missing_stops {
+        result.fail(
+            scope,
+            Error::InvalidResponse("区間の駅・停留所の順番が欠落・不正です".into()),
+        );
+    }
+    Ok(result)
 }
