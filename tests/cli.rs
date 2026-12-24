@@ -3077,7 +3077,15 @@ fn route_stops_splits_a_through_service_between_its_two_segments() {
     // 名城線と名港線の直通では、先頭の区間の値が最終降車駅まで続き、後の区間の値がない。
     for (segments, human) in [
         (
-            [
+            vec![
+                (
+                    "東山線",
+                    5,
+                    6,
+                    "伏見(名古屋市地下鉄)",
+                    "栄(名古屋市地下鉄)",
+                    Some("伏見(名古屋市地下鉄),栄(名古屋市地下鉄)"),
+                ),
                 (
                     "名城線",
                     39,
@@ -3097,10 +3105,10 @@ fn route_stops_splits_a_through_service_between_its_two_segments() {
                     None,
                 ),
             ],
-            ["東別院 → 金山", "金山 → 日比野 → 六番町"],
+            vec!["伏見 → 栄", "東別院 → 金山", "金山 → 日比野 → 六番町"],
         ),
         (
-            [
+            vec![
                 (
                     "名港線",
                     4,
@@ -3120,7 +3128,7 @@ fn route_stops_splits_a_through_service_between_its_two_segments() {
                     None,
                 ),
             ],
-            ["六番町 → 日比野 → 金山", "金山 → 東別院"],
+            vec!["六番町 → 日比野 → 金山", "金山 → 東別院"],
         ),
     ] {
         let server = route_server(&[&segments]);
@@ -3268,6 +3276,7 @@ fn route_stops_reports_segments_without_a_usable_sequence_instead_of_guessing() 
     for unusable in [
         "",
         "東別院(名古屋市地下鉄)",
+        "東別院(名古屋市地下鉄),金山(名古屋市地下鉄)",
         "東別院(名古屋市地下鉄),,金山(名古屋市地下鉄)",
         "金山(名古屋市地下鉄),東別院(名古屋市地下鉄),金山(名古屋市地下鉄)",
         "東別院(名古屋市地下鉄),日比野(名古屋市地下鉄),名古屋港(名古屋市地下鉄)",
