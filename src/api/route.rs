@@ -158,19 +158,43 @@ fn datetime(value: &str) -> Result<String, Error> {
 }
 
 /// 乗車地から降車地までの駅・停留所名。値がない、または区間と一致しない場合はNoneを返す。
-fn station_sequence(ride: &Fields, sequences: &[Fields]) -> Option<Vec<String>> {
-    let sequence = sequences.iter().find(|s| {
-        ["ROUTENO", "LINENO"]
+fn station_sequence(
+    ride: &Fields,
+    previous: Option<&Fields>,
+    sequences: &[Fields],
+) -> Option<Vec<String>> {
+    let sequence_of = |ride: &Fields| {
+        sequences
             .iter()
-            .all(|key| field(s, key) == field(ride, key))
-    })?;
+            .find(|s| {
+                ["ROUTENO", "LINENO"]
+                    .iter()
+                    .all(|key| field(s, key) == field(ride, key))
+            })
+            .map(|s| field(s, "STATION_SEQUENCE"))
+            .filter(|names| !names.is_empty())
+    };
 
-    // 直通運転では値が降車地より先まで続く。同じ停留所を2度通る系統があるため、名前では区切れない。
-    let position = |key| field(ride, key).parse::<u32>().ok();
-    let distance = position("TOSEQUENCE")?.checked_sub(position("FROMSEQUENCE")?)?;
-    let count = distance as usize + 1;
-    let names: Vec<_> = field(sequence, "STATION_SEQUENCE")
+    // 名城線と名港線の直通では、後の区間の値がなく、前の区間の値が最終降車駅まで続く。
+    let through_from = previous.filter(|previous| {
+        matches!(
+            (field(previous, "ROSENNAME"), field(ride, "ROSENNAME")),
+            ("名城線", "名港線") | ("名港線", "名城線")
+        )
+    });
+    let (sequence, first_ride) = match sequence_of(ride) {
+        Some(sequence) => (sequence, ride),
+        None => (sequence_of(through_from?)?, through_from?),
+    };
+
+    // 同じ停留所を2度通る系統があるため、名前では区切れない。
+    let position = |ride, key| field(ride, key).parse::<u32>().ok();
+    let from = position(ride, "FROMSEQUENCE")?;
+    let skipped = from.checked_sub(position(first_ride, "FROMSEQUENCE")?)?;
+    let count = position(ride, "TOSEQUENCE")?.checked_sub(from)? as usize + 1;
+    let names: Vec<_> = sequence
         .split(',')
+        .skip(skipped as usize)
         .take(count)
         .map(|name| name.trim().to_owned())
         .collect();
@@ -285,6 +309,7 @@ fn parse(body: &str, bus: bool, subway: bool, stops: bool) -> Result<Vec<Route>,
             return Err(Error::Parse("経路番号がありません".into()));
         }
         let mut rides = Vec::new();
+        let mut previous = None;
         for fields in segments.iter().filter(|s| field(s, "ROUTENO") == route_no) {
             let line = field(fields, "ROSENNAME");
             let from = field(fields, "FROMEKINAME");
@@ -316,9 +341,11 @@ fn parse(body: &str, bus: bool, subway: bool, stops: bool) -> Result<Vec<Route>,
                 from_platform: field(fields, "FROMPLATFORM").into(),
                 to_platform: field(fields, "TOPLATFORM").into(),
                 fare_yen: number(fields, "RYOUKIN")?,
-                stops: (stops && kind != "walk").then(|| station_sequence(fields, &sequences)),
+                stops: (stops && kind != "walk")
+                    .then(|| station_sequence(fields, previous, &sequences)),
                 kind: kind.into(),
             });
+            previous = Some(fields);
         }
         if rides.is_empty() {
             return Err(Error::Parse("経路の区間情報がありません".into()));
