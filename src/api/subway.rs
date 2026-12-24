@@ -3,6 +3,7 @@ use crate::{
     client::{ApiClient, Policy},
     error::Error,
     model::{Departure, Place},
+    time::{SERVICE_DAY_END, SubwayDay},
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -41,8 +42,7 @@ pub async fn station(client: &ApiClient, input: &str) -> Result<Place, Error> {
 pub async fn timetable(
     client: &ApiClient,
     station: &Place,
-    date: chrono::NaiveDate,
-    day: &str,
+    day: &SubwayDay,
     line: Option<&str>,
     direction: Option<&str>,
 ) -> Result<Vec<Departure>, Error> {
@@ -88,13 +88,54 @@ pub async fn timetable(
         }
 
         // 公式サイトも方面ごとに判定し、年末年始のデータがなければ土休日の時刻表を開く。
-        let day = if day == "年末年始" && !dia.times.contains_key(day) {
+        let day_type = if day.day_type == "年末年始" && !dia.times.contains_key("年末年始")
+        {
             "土休日"
         } else {
-            day
+            &day.day_type
         };
-        result.extend(departures(dia, line, date, day)?);
+        let mut found = departures(dia, line, day.date, day_type)?;
+        replace_all_night_hours(&mut found, dia, line, day)?;
+        result.extend(found);
     }
     result.sort_by_key(|d| d.minutes);
     Ok(result)
+}
+
+/// 公式設定の終夜期間が終わる06:00を、0時からの分で表す。
+const ALL_NIGHT_END: u32 = 6 * 60;
+
+/// 終夜の時刻表がある方面では、最初の終夜の便の時台から06:00までを終夜の便へ置き換える。
+///
+/// 通常の時刻表にも同じ列車が終着駅を変えて載っているため、足し合わせると重複する。
+fn replace_all_night_hours(
+    regular: &mut Vec<Departure>,
+    dia: &Diagram,
+    line: &str,
+    day: &SubwayDay,
+) -> Result<(), Error> {
+    if day.all_night {
+        let tonight = departures(dia, line, day.date, "終夜")?;
+        if let Some(first) = tonight.first() {
+            regular.retain(|d| d.minutes / 60 < first.minutes / 60);
+        }
+        regular.extend(tonight.into_iter().filter(|d| d.minutes < SERVICE_DAY_END));
+    }
+
+    if day.after_all_night {
+        let last_night = departures(dia, line, day.date - chrono::Days::new(1), "終夜")?;
+        if !last_night.is_empty() {
+            regular.retain(|d| d.minutes >= ALL_NIGHT_END);
+        }
+        regular.extend(
+            last_night
+                .into_iter()
+                .filter(|d| d.minutes >= SERVICE_DAY_END)
+                .map(|d| Departure {
+                    minutes: d.minutes - 24 * 60,
+                    ..d
+                }),
+        );
+    }
+    Ok(())
 }

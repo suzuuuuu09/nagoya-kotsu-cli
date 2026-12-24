@@ -199,6 +199,7 @@ pub struct Departure {
     pub platform: String,
     pub destination: Option<String>,
     pub destination_symbol: String,
+    /// 時刻表を引いた営業日の0時からの分。
     #[serde(skip)]
     pub minutes: u32,
 }

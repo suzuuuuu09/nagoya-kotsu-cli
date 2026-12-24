@@ -2,7 +2,10 @@ use crate::{
     client::{ApiClient, Format, Policy},
     error::Error,
 };
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use chrono::{Datelike, Days, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+
+/// 営業日が終わる翌日04:00を、営業日の0時からの分で表す。
+pub const SERVICE_DAY_END: u32 = 28 * 60;
 
 pub fn now() -> chrono::DateTime<chrono_tz::Tz> {
     chrono::Utc::now().with_timezone(&chrono_tz::Asia::Tokyo)
@@ -47,35 +50,61 @@ pub fn script_value(source: &str, key: &str) -> Result<serde_json::Value, Error>
     .ok_or_else(|| Error::Parse(format!("設定項目 {key} の形式が不正です")))?;
     serde_json::from_str(&tail[..end]).map_err(|e| Error::Parse(e.to_string()))
 }
-pub async fn day(client: &ApiClient, date: NaiveDate, subway: bool) -> Result<String, Error> {
-    let path = if subway {
-        "/rp/Jassets/js/subway/subway_setting.js"
-    } else {
-        "/rp/Jassets/js/bus/station_setting.js"
-    };
+
+/// 地下鉄の営業日に適用するダイヤ。
+#[derive(Debug, PartialEq)]
+pub struct SubwayDay {
+    pub date: NaiveDate,
+    pub day_type: String,
+    /// 前の営業日の夜から終夜運転が続いている。
+    pub after_all_night: bool,
+    /// この営業日の夜に終夜運転がある。
+    pub all_night: bool,
+}
+
+pub async fn bus_day(client: &ApiClient, date: NaiveDate) -> Result<String, Error> {
+    let path = "/rp/Jassets/js/bus/station_setting.js";
     let settings = client
         .get(client.site(path), Policy::Master, Format::Script)
         .await?;
 
-    day_type(&settings.body, date, subway)
+    day_type(&settings.body, date, false)
+}
+
+pub async fn subway_day(client: &ApiClient, date: NaiveDate) -> Result<SubwayDay, Error> {
+    let path = "/rp/Jassets/js/subway/subway_setting.js";
+    let settings = client
+        .get(client.site(path), Policy::Master, Format::Script)
+        .await?;
+
+    subway_day_from(&settings.body, date)
+}
+
+fn subway_day_from(settings: &str, date: NaiveDate) -> Result<SubwayDay, Error> {
+    Ok(SubwayDay {
+        date,
+        day_type: day_type(settings, date, true)?,
+        after_all_night: period_contains(settings, "allnight", date - Days::new(1))?,
+        all_night: period_contains(settings, "allnight", date)?,
+    })
+}
+
+fn period_contains(settings: &str, prefix: &str, date: NaiveDate) -> Result<bool, Error> {
+    let start = script_value(settings, &format!("{prefix}_start"))?;
+    let end = script_value(settings, &format!("{prefix}_end"))?;
+    let parse = |v: &serde_json::Value| {
+        NaiveDateTime::parse_from_str(v.as_str().unwrap_or(""), "%Y/%m/%d %H:%M:%S")
+            .map(|instant| instant.date())
+            .map_err(|e| Error::Parse(e.to_string()))
+    };
+
+    // 公式設定は午前3時開始の期間を含むため、4時間引くと前日から適用されてしまう。
+    Ok((parse(&start)?..parse(&end)?).contains(&date))
 }
 
 fn day_type(settings: &str, date: NaiveDate, subway: bool) -> Result<String, Error> {
-    if subway {
-        for (prefix, kind) in [("allnight", "終夜"), ("new_year", "年末年始")] {
-            let start = script_value(settings, &format!("{prefix}_start"))?;
-            let end = script_value(settings, &format!("{prefix}_end"))?;
-            let parse = |v: &serde_json::Value| {
-                NaiveDateTime::parse_from_str(v.as_str().unwrap_or(""), "%Y/%m/%d %H:%M:%S")
-                    .map(|instant| instant.date())
-                    .map_err(|e| Error::Parse(e.to_string()))
-            };
-
-            // 公式設定は午前3時開始の期間を含むため、4時間引くと前日から適用されてしまう。
-            if (parse(&start)?..parse(&end)?).contains(&date) {
-                return Ok(kind.into());
-            }
-        }
+    if subway && period_contains(settings, "new_year", date)? {
+        return Ok("年末年始".into());
     }
     let special = script_value(settings, "special_holiday_dates")?;
     let formatted = date.format("%Y/%m/%d").to_string();
@@ -179,14 +208,29 @@ mod tests {
     }
 
     #[test]
-    fn all_night_applies_only_to_the_service_day_it_starts_on() {
+    fn all_night_is_added_to_the_day_type_around_the_night_it_runs() {
         let settings = ASSIGNMENT_SETTINGS
             .replace("9999/12/31 03:00:00", "2026/12/31 03:00:00")
             .replace("9999/01/01 06:00:00", "2027/01/01 06:00:00");
 
-        let days = ["2026-12-30", "2026-12-31", "2027-01-01"]
-            .map(|date| day_type(&settings, date.parse().unwrap(), true).unwrap());
+        let expected = [
+            ("2026-12-30", "土休日", false, false),
+            ("2026-12-31", "年末年始", false, true),
+            ("2027-01-01", "年末年始", true, false),
+            ("2027-01-02", "年末年始", false, false),
+        ];
 
-        assert_eq!(days, ["土休日", "終夜", "年末年始"]);
+        for (date, day_type, after_all_night, all_night) in expected {
+            let date = date.parse().unwrap();
+            assert_eq!(
+                subway_day_from(&settings, date).unwrap(),
+                SubwayDay {
+                    date,
+                    day_type: day_type.into(),
+                    after_all_night,
+                    all_night,
+                }
+            );
+        }
     }
 }

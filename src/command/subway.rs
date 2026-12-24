@@ -3,7 +3,8 @@ use crate::{
     cli::{Subway, SubwayDayType},
     client::ApiClient,
     error::Error,
-    model::{Data, ResultData, Timetable},
+    model::{Data, Departure, ResultData, Timetable},
+    time::{SERVICE_DAY_END, SubwayDay},
 };
 pub async fn run(client: &ApiClient, command: &Subway) -> Result<ResultData, Error> {
     run_at(client, command, crate::time::now()).await
@@ -41,16 +42,23 @@ async fn run_at(
     let station = api::subway::station(client, input).await?;
     let date = crate::time::service_date(now);
     let day = match filter.day {
-        Some(SubwayDayType::Weekday) => "平日".into(),
-        Some(SubwayDayType::Holiday) => "土休日".into(),
-        Some(SubwayDayType::NewYear) => "年末年始".into(),
-        Some(SubwayDayType::AllNight) => "終夜".into(),
-        None => crate::time::day(client, date, true).await?,
+        Some(day) => SubwayDay {
+            date,
+            day_type: match day {
+                SubwayDayType::Weekday => "平日",
+                SubwayDayType::Holiday => "土休日",
+                SubwayDayType::NewYear => "年末年始",
+                SubwayDayType::AllNight => "終夜",
+            }
+            .into(),
+            after_all_night: false,
+            all_night: false,
+        },
+        None => crate::time::subway_day(client, date).await?,
     };
     let mut departures = api::subway::timetable(
         client,
         &station,
-        date,
         &day,
         filter.line.as_deref(),
         filter.direction.as_deref(),
@@ -59,25 +67,26 @@ async fn run_at(
     if let Some(after) = after {
         departures.retain(|d| d.minutes >= after);
     }
+
+    let is_today = |d: &Departure| d.minutes < SERVICE_DAY_END;
+    let remaining_today = departures.iter().filter(|d| is_today(d)).count();
     let mut result = ResultData::new(Data::Timetable(Timetable {
         station: station.clone(),
         scheduled: true,
         service_date: date.to_string(),
-        day_type: day,
+        day_type: day.day_type,
         departures,
     }));
-    if next
-        && matches!(&result.data,Data::Timetable(t) if t.departures.len() < limit.unwrap_or(5) as usize)
-    {
+    if next && remaining_today < limit.unwrap_or(5) as usize {
         let tomorrow = date
             .succ_opt()
             .ok_or_else(|| Error::Arguments("日付が範囲外です".into()))?;
         let fetch = async {
-            let day = crate::time::day(client, tomorrow, true).await?;
+            let mut day = crate::time::subway_day(client, tomorrow).await?;
+            day.after_all_night |= matches!(filter.day, Some(SubwayDayType::AllNight));
             api::subway::timetable(
                 client,
                 &station,
-                tomorrow,
                 &day,
                 filter.line.as_deref(),
                 filter.direction.as_deref(),
@@ -88,6 +97,8 @@ async fn run_at(
         match fetch {
             Ok(ds) => {
                 if let Data::Timetable(t) = &mut result.data {
+                    // 終夜の時刻表の04:00以降は、翌営業日の便にも含まれる。
+                    t.departures.retain(is_today);
                     t.departures.extend(ds);
                 }
             }
