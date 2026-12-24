@@ -3073,9 +3073,85 @@ fn route_stops_keeps_each_sequence_with_its_own_route_and_segment() {
 }
 
 #[test]
+fn route_stops_splits_a_through_service_between_its_two_segments() {
+    // 名城線と名港線の直通では、先頭の区間の値が最終降車駅まで続き、後の区間の値がない。
+    for (segments, human) in [
+        (
+            [
+                (
+                    "名城線",
+                    39,
+                    40,
+                    "東別院(名古屋市地下鉄)",
+                    "金山(名古屋市地下鉄)",
+                    Some(
+                        "東別院(名古屋市地下鉄),金山(名古屋市地下鉄),日比野(名古屋市地下鉄),六番町(名古屋市地下鉄)",
+                    ),
+                ),
+                (
+                    "名港線",
+                    40,
+                    42,
+                    "金山(名古屋市地下鉄)",
+                    "六番町(名古屋市地下鉄)",
+                    None,
+                ),
+            ],
+            ["東別院 → 金山", "金山 → 日比野 → 六番町"],
+        ),
+        (
+            [
+                (
+                    "名港線",
+                    4,
+                    6,
+                    "六番町(名古屋市地下鉄)",
+                    "金山(名古屋市地下鉄)",
+                    Some(
+                        "六番町(名古屋市地下鉄),日比野(名古屋市地下鉄),金山(名古屋市地下鉄),東別院(名古屋市地下鉄)",
+                    ),
+                ),
+                (
+                    "名城線",
+                    6,
+                    7,
+                    "金山(名古屋市地下鉄)",
+                    "東別院(名古屋市地下鉄)",
+                    None,
+                ),
+            ],
+            ["六番町 → 日比野 → 金山", "金山 → 東別院"],
+        ),
+    ] {
+        let server = route_server(&[&segments]);
+
+        let out = server.run(&[
+            "--no-cache",
+            "route",
+            "藤が丘",
+            "藤が丘",
+            "--subway",
+            "--stops",
+        ]);
+
+        let text = String::from_utf8(out.stdout).unwrap();
+        let shown: Vec<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("  駅・停留所: "))
+            .collect();
+        assert_eq!(shown, human);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
 fn route_stops_reports_segments_without_a_usable_sequence_instead_of_guessing() {
-    // 名城線から名港線への直通では、先頭の区間の値が金山より先まで続き、後の区間の値がない。
-    let through = "東別院(名古屋市地下鉄),金山(名古屋市地下鉄),日比野(名古屋市地下鉄),名古屋港(名古屋市地下鉄)";
+    // 直通の後の区間に値がなく、先頭の区間の値も名古屋港まで届かない。
+    let through = "東別院(名古屋市地下鉄),金山(名古屋市地下鉄),日比野(名古屋市地下鉄)";
     let server = route_server(&[&[
         (
             "名城線",
@@ -3124,6 +3200,70 @@ fn route_stops_reports_segments_without_a_usable_sequence_instead_of_guessing() 
     assert_eq!(v["errors"].as_array().unwrap().len(), 1);
     assert_eq!(v["errors"][0]["scope"], "route.routes.0.segments.1.stops");
     assert_eq!(v["errors"][0]["code"], "invalid_response");
+
+    let through = "東別院(名古屋市地下鉄),金山(名古屋市地下鉄),日比野(名古屋市地下鉄),名古屋港(名古屋市地下鉄)";
+    for (case, first_line, sequence, start, end, to) in [
+        (
+            "降車駅が違う",
+            "名城線",
+            Some(through),
+            40,
+            42,
+            "六番町(名古屋市地下鉄)",
+        ),
+        (
+            "乗車駅が違う",
+            "名城線",
+            Some(through),
+            41,
+            42,
+            "名古屋港(名古屋市地下鉄)",
+        ),
+        (
+            "前の区間より手前",
+            "名城線",
+            Some(through),
+            38,
+            40,
+            "名古屋港(名古屋市地下鉄)",
+        ),
+        (
+            "前の区間にも値がない",
+            "名城線",
+            None,
+            40,
+            42,
+            "名古屋港(名古屋市地下鉄)",
+        ),
+        (
+            "直通しない路線",
+            "東山線",
+            Some(through),
+            40,
+            42,
+            "名古屋港(名古屋市地下鉄)",
+        ),
+    ] {
+        let server = route_server(&[&[
+            (
+                first_line,
+                39,
+                40,
+                "東別院(名古屋市地下鉄)",
+                "金山(名古屋市地下鉄)",
+                sequence,
+            ),
+            ("名港線", start, end, "金山(名古屋市地下鉄)", to, None),
+        ]]);
+        let out = server.run(&[&args[..], &["--json"]].concat());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(5), "{case}");
+        assert_eq!(
+            v["data"]["routes"][0]["segments"][1].get("stops"),
+            Some(&serde_json::Value::Null),
+            "{case}"
+        );
+    }
 
     for unusable in [
         "",
