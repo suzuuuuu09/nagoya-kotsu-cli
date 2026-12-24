@@ -147,7 +147,7 @@ pub fn departures(
                     dia.railway
                         .trim_end_matches("方面")
                         .split('・')
-                        .next_back()
+                        .rfind(|station| !notes.values().any(|marked| marked == station))
                         .map(str::to_owned)
                 } else {
                     None
