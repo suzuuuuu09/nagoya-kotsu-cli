@@ -2895,6 +2895,300 @@ fn route_parses_namespaced_xml_and_inverts_arrival_option() {
     assert!(r.contains("intHour=9"));
 }
 
+/// 区間は (路線, 出発の通し番号, 到着の通し番号, 出発地, 到着地, STATION_SEQUENCE)。
+/// STATION_SEQUENCEがNoneの区間には、実際の応答と同じくROUTE_EX自体を含めない。
+type RouteSegment<'a> = (&'a str, u32, u32, &'a str, &'a str, Option<&'a str>);
+
+fn route_server(routes: &[&[RouteSegment]]) -> Server {
+    let mut summaries = String::new();
+    let mut rides = String::new();
+    let mut sequences = String::new();
+    for (route, segments) in routes.iter().enumerate() {
+        summaries.push_str(&format!("<HYOUKA><ROUTENO>{route}</ROUTENO></HYOUKA>"));
+        for (index, (line, start, end, from, to, sequence)) in segments.iter().enumerate() {
+            rides.push_str(&format!(
+            "<ROUTE><ROUTENO>{route}</ROUTENO><LINENO>{index}</LINENO><ROSENNAME>{line}</ROSENNAME>\
+             <FROMEKINAME>{from}</FROMEKINAME><TOEKINAME>{to}</TOEKINAME>\
+             <FROMSEQUENCE>{start}</FROMSEQUENCE><TOSEQUENCE>{end}</TOSEQUENCE>\
+             <FROMDATETIME>2026/12/25 09:01:00</FROMDATETIME>\
+             <TODATETIME>2026/12/25 09:24:00</TODATETIME></ROUTE>"
+        ));
+            if let Some(sequence) = sequence {
+                sequences.push_str(&format!(
+                    "<ROUTE_EX><ROUTENO>{route}</ROUTENO><LINENO>{index}</LINENO>\
+                 <STATION_SEQUENCE>{sequence}</STATION_SEQUENCE></ROUTE_EX>"
+                ));
+            }
+        }
+    }
+    let body = format!(
+        "<NorikaeData><Nstatus><Status>true</Status></Nstatus><NDS>\
+         {summaries}{rides}{sequences}</NDS></NorikaeData>"
+    );
+
+    Server::new(move |request| {
+        if request.contains("StationInfos") {
+            Response::json(
+                r#"[{"station_cd":"1","station_div":"1","station_name":"藤が丘","latitude":35,"longitude":137},{"station_cd":"2","station_div":"2","station_name":"藤が丘","latitude":35,"longitude":137}]"#,
+            )
+        } else if request.contains("SETTING") {
+            Response {
+                status: 200,
+                mime: "text/javascript",
+                headers: String::new(),
+                body: r#"var s={guid:"public",apipath:"/NagoyaRoute/PRD/"};"#.into(),
+            }
+        } else {
+            Response {
+                status: 200,
+                mime: "text/xml",
+                headers: String::new(),
+                body: body.clone(),
+            }
+        }
+    })
+}
+
+#[test]
+fn route_stops_lists_stations_and_bus_stops_in_travel_order() {
+    for (mode, segment, human) in [
+        (
+            "--subway",
+            (
+                "東山線",
+                0,
+                3,
+                "藤が丘(名古屋市地下鉄)",
+                "一社(名古屋市地下鉄)",
+                Some(
+                    "藤が丘(名古屋市地下鉄),本郷(名古屋市地下鉄),上社(名古屋市地下鉄),一社(名古屋市地下鉄)",
+                ),
+            ),
+            "  駅・停留所: 藤が丘 → 本郷 → 上社 → 一社\n",
+        ),
+        // 名東巡回のように、同じ名前の停留所を1回の乗車で2度通る系統がある。
+        (
+            "--bus",
+            (
+                "名古屋市バス名東巡回系統",
+                12,
+                17,
+                "名東区役所北(名古屋市バス)",
+                "上社(名古屋市バス)",
+                Some(
+                    "名東区役所北(名古屋市バス),本郷(名古屋市バス),名東区役所(名古屋市バス),名東区役所北(名古屋市バス),猪高小学校(名古屋市バス),上社(名古屋市バス)",
+                ),
+            ),
+            "  駅・停留所: 名東区役所北 → 本郷 → 名東区役所 → 名東区役所北 → 猪高小学校 → 上社\n",
+        ),
+    ] {
+        let server = route_server(&[&[segment]]);
+        let args = ["--no-cache", "route", "藤が丘", "藤が丘", mode, "--stops"];
+
+        let out = server.run(&args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(human), "{text}");
+
+        let out = server.run(&[&args[..], &["--json"]].concat());
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["complete"], true);
+        assert_eq!(
+            v["data"]["routes"][0]["segments"][0]["stops"],
+            serde_json::json!(segment.5.unwrap().split(',').collect::<Vec<_>>())
+        );
+    }
+}
+
+#[test]
+fn route_stops_keeps_each_sequence_with_its_own_route_and_segment() {
+    let server = route_server(&[
+        &[(
+            "東山線",
+            0,
+            1,
+            "藤が丘(名古屋市地下鉄)",
+            "本郷(名古屋市地下鉄)",
+            Some("藤が丘(名古屋市地下鉄),本郷(名古屋市地下鉄)"),
+        )],
+        &[
+            (
+                "東山線",
+                5,
+                6,
+                "東山公園(名古屋市地下鉄)",
+                "本山(名古屋市地下鉄)",
+                Some("東山公園(名古屋市地下鉄),本山(名古屋市地下鉄)"),
+            ),
+            (
+                "名城線",
+                20,
+                21,
+                "本山(名古屋市地下鉄)",
+                "自由ヶ丘(名古屋市地下鉄)",
+                Some("本山(名古屋市地下鉄),自由ヶ丘(名古屋市地下鉄)"),
+            ),
+        ],
+    ]);
+
+    let out = server.run(&[
+        "--no-cache",
+        "--json",
+        "route",
+        "藤が丘",
+        "藤が丘",
+        "--subway",
+        "--stops",
+    ]);
+
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let stops: Vec<Vec<_>> = v["data"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| {
+            route["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|segment| segment["stops"].clone())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        serde_json::json!(stops),
+        serde_json::json!([
+            [["藤が丘(名古屋市地下鉄)", "本郷(名古屋市地下鉄)"]],
+            [
+                ["東山公園(名古屋市地下鉄)", "本山(名古屋市地下鉄)"],
+                ["本山(名古屋市地下鉄)", "自由ヶ丘(名古屋市地下鉄)"]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn route_stops_reports_segments_without_a_usable_sequence_instead_of_guessing() {
+    // 名城線から名港線への直通では、先頭の区間の値が金山より先まで続き、後の区間の値がない。
+    let through = "東別院(名古屋市地下鉄),金山(名古屋市地下鉄),日比野(名古屋市地下鉄),名古屋港(名古屋市地下鉄)";
+    let server = route_server(&[&[
+        (
+            "名城線",
+            39,
+            40,
+            "東別院(名古屋市地下鉄)",
+            "金山(名古屋市地下鉄)",
+            Some(through),
+        ),
+        (
+            "名港線",
+            40,
+            42,
+            "金山(名古屋市地下鉄)",
+            "名古屋港(名古屋市地下鉄)",
+            None,
+        ),
+    ]]);
+    let args = [
+        "--no-cache",
+        "route",
+        "藤が丘",
+        "藤が丘",
+        "--subway",
+        "--stops",
+    ];
+
+    let out = server.run(&args);
+    assert_eq!(out.status.code(), Some(5));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("  駅・停留所: 東別院 → 金山\n"), "{text}");
+    assert!(text.contains("  駅・停留所: 取得できません\n"), "{text}");
+    assert!(!text.contains("日比野"), "{text}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("route.routes.0.segments.1.stops"));
+
+    let out = server.run(&[&args[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(5));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let segments = &v["data"]["routes"][0]["segments"];
+    assert_eq!(v["complete"], false);
+    assert_eq!(
+        segments[0]["stops"],
+        serde_json::json!(["東別院(名古屋市地下鉄)", "金山(名古屋市地下鉄)"])
+    );
+    assert_eq!(segments[1].get("stops"), Some(&serde_json::Value::Null));
+    assert_eq!(v["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(v["errors"][0]["scope"], "route.routes.0.segments.1.stops");
+    assert_eq!(v["errors"][0]["code"], "invalid_response");
+
+    for unusable in [
+        "",
+        "東別院(名古屋市地下鉄)",
+        "東別院(名古屋市地下鉄),,金山(名古屋市地下鉄)",
+        "金山(名古屋市地下鉄),東別院(名古屋市地下鉄),金山(名古屋市地下鉄)",
+        "東別院(名古屋市地下鉄),日比野(名古屋市地下鉄),名古屋港(名古屋市地下鉄)",
+    ] {
+        let server = route_server(&[&[(
+            "名城線",
+            38,
+            40,
+            "東別院(名古屋市地下鉄)",
+            "金山(名古屋市地下鉄)",
+            Some(unusable),
+        )]]);
+        let out = server.run(&[&args[..], &["--json"]].concat());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(5), "{unusable}");
+        assert_eq!(
+            v["data"]["routes"][0]["segments"][0].get("stops"),
+            Some(&serde_json::Value::Null),
+            "{unusable}"
+        );
+    }
+}
+
+#[test]
+fn route_stops_is_opt_in_and_adds_no_requests() {
+    let server = route_server(&[&[(
+        "名港線",
+        40,
+        46,
+        "金山(名古屋市地下鉄)",
+        "名古屋港(名古屋市地下鉄)",
+        None,
+    )]]);
+    let args = [
+        "--no-cache",
+        "--json",
+        "route",
+        "藤が丘",
+        "藤が丘",
+        "--subway",
+    ];
+
+    let out = server.run(&args);
+    let default_requests = server.requests.lock().unwrap().len();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["complete"], true);
+    assert_eq!(
+        v["data"]["routes"][0]["segments"][0].get("stops"),
+        None,
+        "{v}"
+    );
+
+    server.run(&[&args[..], &["--stops"]].concat());
+    assert_eq!(server.requests.lock().unwrap().len(), default_requests * 2);
+}
+
 #[test]
 fn http_failures_retry_only_allowed_statuses_and_reject_html() {
     for (status, mime, body, code, requests, failure_code) in [

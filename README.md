@@ -106,6 +106,7 @@ nkotsu route 藤が丘 名古屋 --subway --at 09:00
 nkotsu route 藤が丘 名古屋 --subway --via 栄 --arrive --at 18:00 --details
 nkotsu route 藤が丘 名古屋 --subway --first
 nkotsu route 藤が丘 名古屋 --subway --last --slow-transfer --json
+nkotsu route 藤が丘 栄 --subway --stops
 ```
 
 | オプション | 指定すると変わる内容 |
@@ -119,8 +120,11 @@ nkotsu route 藤が丘 名古屋 --subway --last --slow-transfer --json
 | `--subway` | 地下鉄のみを対象にする。`--bus` も指定すると両方 |
 | `--slow-transfer` | ゆっくり乗換の条件で検索する |
 | `--details` | のりば・区間運賃などの詳細を表示する |
+| `--stops` | 区間ごとに、乗車地から降車地までの駅・停留所を順番に表示する |
 
 `--first` と `--last` は互いに同時指定できず、どちらも `--at` や `--arrive` と組み合わせることはできません。日付を省略した場合の扱いは、後述の「経路検索の日時」を参照してください。
+
+`--stops` で駅・停留所を取得できない区間は、推測で補わずに `取得できません`（JSONでは `null`）と示し、部分失敗として終了コード5を返します。名城線と名港線を直通する経路の後の区間が該当します。詳細は `nkotsu docs show route` を参照してください。
 
 ### 普通運賃: `fare`
 

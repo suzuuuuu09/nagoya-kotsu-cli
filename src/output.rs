@@ -421,6 +421,19 @@ pub fn human(result: &ResultData, cli: &Cli, args: &[String]) -> String {
                             s.fare_yen.map(|v| v.to_string()).unwrap_or("不明".into())
                         );
                     }
+                    if let Some(stops) = &s.stops {
+                        let names = stops
+                            .as_ref()
+                            .map(|names| {
+                                names
+                                    .iter()
+                                    .map(|name| crate::api::place::split_name(name).0)
+                                    .collect::<Vec<_>>()
+                                    .join(" → ")
+                            })
+                            .unwrap_or("取得できません".into());
+                        let _ = writeln!(out, "  駅・停留所: {names}");
+                    }
                 }
             }
         }

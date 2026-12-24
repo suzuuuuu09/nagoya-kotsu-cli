@@ -99,7 +99,7 @@ pub enum Command {
     #[command(
         about = "出発地から到着地までの経路を検索",
         long_about = "出発地から到着地までの経路を検索します。交通手段・経由地・検索時刻を指定できます。",
-        after_help = "Examples:\n  nkotsu route '藤が丘(名古屋市地下鉄)' '名古屋(名古屋市地下鉄)' --subway\n  nkotsu route 藤が丘 名古屋 --subway --at 09:00\n  nkotsu route 藤が丘 名古屋 --subway --at 18:00 --arrive\n  nkotsu route 藤が丘 名古屋 --subway --via 栄\n  nkotsu route 藤が丘 名古屋 --subway --json\n\nNotes:\n  --at HH:MM は日本時間の今日として扱い、過去時刻でも翌日へ繰り越しません。\n  完全修飾名は施設を指定し、経路全体の交通手段を制限しません。地下鉄だけなら --subway を指定します。\n  同名の交通施設は自動選択しません。交通手段指定は地点候補と乗車区間の両方に適用します。\n  --bus だけなら市バスのみ、--subway だけなら地下鉄のみ。無指定・両方指定では両方を対象にします。\n\nMore:\n  nkotsu docs show route"
+        after_help = "Examples:\n  nkotsu route '藤が丘(名古屋市地下鉄)' '名古屋(名古屋市地下鉄)' --subway\n  nkotsu route 藤が丘 名古屋 --subway --at 09:00\n  nkotsu route 藤が丘 名古屋 --subway --at 18:00 --arrive\n  nkotsu route 藤が丘 名古屋 --subway --via 栄\n  nkotsu route 藤が丘 名古屋 --subway --stops\n  nkotsu route 藤が丘 名古屋 --subway --json\n\nNotes:\n  --at HH:MM は日本時間の今日として扱い、過去時刻でも翌日へ繰り越しません。\n  完全修飾名は施設を指定し、経路全体の交通手段を制限しません。地下鉄だけなら --subway を指定します。\n  同名の交通施設は自動選択しません。交通手段指定は地点候補と乗車区間の両方に適用します。\n  --bus だけなら市バスのみ、--subway だけなら地下鉄のみ。無指定・両方指定では両方を対象にします。\n  --stops で駅・停留所を取得できない区間は推測で補わず、部分失敗（終了コード5）として示します。\n\nMore:\n  nkotsu docs show route"
     )]
     Route(Route),
     #[command(
@@ -445,6 +445,11 @@ pub struct Route {
     pub slow_transfer: bool,
     #[arg(long, help = "のりば・区間運賃など詳細を表示")]
     pub details: bool,
+    #[arg(
+        long,
+        help = "区間ごとに、乗車地から降車地までの駅・停留所を順番に表示"
+    )]
+    pub stops: bool,
 }
 
 pub fn service_time(s: &str) -> Result<u32, String> {

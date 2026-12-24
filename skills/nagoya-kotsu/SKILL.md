@@ -50,6 +50,8 @@ description: nkotsu CLIで名古屋市交通局の市バス・地下鉄の運行
 
 日時は日本時間で扱う。経路検索の `--at HH:MM` は今日の日付になり、過去の時刻でも翌日には繰り越さない。別の日を調べるときは `YYYY-MM-DDTHH:MM` を使う。出発時刻と到着期限を区別し、到着期限なら `--arrive` を指定する。
 
+途中の駅・停留所や駅数を聞かれたら `route` に `--stops` を付ける。各区間の `stops` は乗車地と降車地を含む通過順の配列で、駅間の数は要素数から1を引いた数になる。`null` は取得できなかった区間を示す。路線の知識で駅名や駅数を補わず、取得できないと伝える。`--stops` に対応しない版では `nkotsu route --help` に表示されない。
+
 時刻表の営業日は04:00が境界で、深夜00〜03時台は前の営業日の24〜27時台に相当する。経路検索の暦日と混同せず、返された便の日付を確認する。日種は自動判定を基本とし、`--day` で上書きする場合は対象日の適用を確認する。
 
 ## 取得結果を読む
@@ -86,6 +88,7 @@ nkotsu bus stop 上社 --json
 nkotsu bus live 上社 --route 上社12 --json
 nkotsu subway next 栄 --line 東山線 --direction 藤が丘方面 --limit 3 --json
 nkotsu route 藤が丘 名古屋 --subway --at 2026-10-06T09:00 --arrive --json
+nkotsu route 藤が丘 栄 --subway --stops --json
 ```
 
 例の地点・日時・条件は、利用者の指定に置き換える。

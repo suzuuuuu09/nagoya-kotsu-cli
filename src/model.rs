@@ -276,6 +276,9 @@ pub struct Segment {
     pub from_platform: String,
     pub to_platform: String,
     pub fare_yen: Option<u32>,
+    /// 外側のNoneは対象外（--stopsの指定なし、徒歩）、内側のNoneは取得できなかったことを表す。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<Option<Vec<String>>>,
     #[serde(skip)]
     pub kind: String,
 }
