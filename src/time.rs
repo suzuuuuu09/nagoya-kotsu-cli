@@ -52,7 +52,7 @@ pub fn script_value(source: &str, key: &str) -> Result<serde_json::Value, Error>
 }
 
 /// 地下鉄の営業日に適用するダイヤ。
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubwayDay {
     pub date: NaiveDate,
     pub day_type: String,

@@ -7,6 +7,9 @@ pub struct ResultData {
     pub complete: bool,
     pub data: Data,
     pub errors: Vec<Failure>,
+    /// 標準エラー出力だけに出す案内。
+    #[serde(skip)]
+    pub hints: Vec<String>,
 }
 impl ResultData {
     pub fn new(data: Data) -> Self {
@@ -15,6 +18,7 @@ impl ResultData {
             complete: true,
             data,
             errors: Vec::new(),
+            hints: Vec::new(),
         }
     }
     pub fn fail(&mut self, scope: impl Into<String>, error: crate::error::Error) {
