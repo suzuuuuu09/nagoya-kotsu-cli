@@ -65,8 +65,7 @@ pub fn departures(
     let Some(times) = dia.times.get(day) else {
         return Ok(Vec::new());
     };
-    let mut notes = std::collections::BTreeMap::new();
-    for note in dia
+    let mut legend: Vec<_> = dia
         .notes
         .get(day)
         .into_iter()
@@ -80,7 +79,14 @@ pub fn departures(
                 vec![note.as_str()]
             }
         })
-    {
+        .collect();
+
+    // 「名古屋港方面へお越しの方は…」のような案内文も1文字目を記号とみなすため、
+    // 「名…名古屋大学行」の形の凡例を後に回して優先する。
+    legend.sort_by_key(|note| note.contains('…'));
+
+    let mut notes = std::collections::BTreeMap::new();
+    for note in legend {
         if let Some((symbol, destination)) = note.split_once('…') {
             notes.insert(
                 if symbol.trim() == "無印" {
