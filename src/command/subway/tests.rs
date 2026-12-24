@@ -90,3 +90,44 @@ async fn transfer_guidance_does_not_replace_a_destination_in_the_legend() {
     let expected = ["名古屋大学", "名城線右回り"].map(|d| Some(d.to_owned()));
     assert_eq!(destinations(diagram).await, expected);
 }
+
+#[tokio::test]
+async fn unmarked_trains_do_not_run_to_a_destination_that_has_its_own_symbol() {
+    for (line, railway, legend, expected) in [
+        (
+            "鶴舞線",
+            "赤池・豊田市方面",
+            "豊…豊田市行  八…八事行",
+            "赤池",
+        ),
+        (
+            "鶴舞線",
+            "伏見・上小田井・犬山方面",
+            "犬…犬山行  岩…岩倉行",
+            "上小田井",
+        ),
+        (
+            "上飯田線",
+            "上飯田・小牧・犬山方面",
+            "犬…犬山行  小…小牧行",
+            "上飯田",
+        ),
+        ("鶴舞線", "豊田市方面", "", "豊田市"),
+        ("東山線", "東山公園・藤が丘方面", "星…星ヶ丘行", "藤が丘"),
+    ] {
+        let diagram = format!(
+            r#"{{"{line}":[{{
+                "RAILWAY":"{railway}",
+                "DIAGRAM":{{"平日":{{"9":["00"]}}}},
+                "DESTINATION":{{"平日":{{"9":[""]}}}},
+                "NOTES":{{"平日":["{legend}"]}}
+            }}]}}"#
+        );
+
+        assert_eq!(
+            destinations(&diagram).await,
+            [Some(expected.to_owned())],
+            "{line} {railway}"
+        );
+    }
+}
